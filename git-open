@@ -2,26 +2,58 @@
 
 set -e
 
-if [[ $1 == "commit" ]]; then
-  COMMIT_URL=$(git config --local --default "" remote.origin.commitUrl | sed "s/\/\{0,1\}$//")
-  if [[ ! -n ${COMMIT_URL} ]]; then
-    echo "Git config remote.origin.commitUrl is required but it isn't set"
-    echo "e.g.: git config --local remote.origin.commitUrl \"https://github.com/jmera/bin/commit/\""
-    exit 1
+derive_base_url() {
+  local remote_url
+  remote_url=$(git config --get remote.origin.url || true)
+  if [[ -z $remote_url ]]; then
+    return 1
   fi
 
-  COMMIT=${2-$(git rev-parse HEAD)}
+  # Strip trailing .git and /
+  remote_url=${remote_url%/}
+  remote_url=${remote_url%.git}
 
+  if [[ $remote_url =~ ^git@([^:]+):(.+)$ ]]; then
+    echo "https://${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+  elif [[ $remote_url =~ ^ssh://([^@]+@)?([^/:]+)(:[0-9]+)?/(.+)$ ]]; then
+    echo "https://${BASH_REMATCH[2]}/${BASH_REMATCH[4]}"
+  elif [[ $remote_url =~ ^https?:// ]]; then
+    echo "$remote_url"
+  else
+    return 1
+  fi
+}
+
+resolve_url() {
+  local kind=$1 # commit | tree
+  local config_key="remote.origin.${kind}Url"
+  local configured
+  configured=$(git config --local --default "" "$config_key" | sed "s/\/\{0,1\}$//")
+  if [[ -n $configured ]]; then
+    echo "$configured"
+    return 0
+  fi
+
+  local base_url
+  if ! base_url=$(derive_base_url); then
+    echo "Could not derive URL from remote.origin.url and $config_key is not set" >&2
+    echo "e.g.: git config --local $config_key \"https://github.com/jmera/bin/$kind/\"" >&2
+    return 1
+  fi
+
+  if [[ $base_url == *gitlab* ]]; then
+    echo "$base_url/-/$kind"
+  else
+    echo "$base_url/$kind"
+  fi
+}
+
+if [[ $1 == "commit" ]]; then
+  COMMIT_URL=$(resolve_url commit)
+  COMMIT=$(git rev-parse "${2:-HEAD}")
   open "$COMMIT_URL/$COMMIT"
 elif [[ $1 == "tree" ]]; then
-  TREE_URL=$(git config --local --default "" remote.origin.treeUrl | sed "s/\/\{0,1\}$//")
-  if [[ ! -n ${TREE_URL} ]]; then
-    echo "Git config remote.origin.treeUrl is required but it isn't set"
-    echo "e.g.: git config --local remote.origin.treeUrl \"https://github.com/jmera/bin/tree/\""
-    exit 1
-  fi
-
-  COMMIT=${2-$(git rev-parse HEAD)}
-
-  open "$TREE_URL/$COMMIT"
+  TREE_URL=$(resolve_url tree)
+  REF=${2:-$(git rev-parse HEAD)}
+  open "$TREE_URL/$REF"
 fi
